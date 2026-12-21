@@ -16,9 +16,14 @@ public sealed class ngrokOpenApiHttpClient : IngrokOpenApiHttpClient
 {
     private readonly IHttpClientCache _httpClientCache;
     private readonly IConfiguration _config;
-    private readonly string _clientId = $"{nameof(ngrokOpenApiHttpClient)}:{Guid.NewGuid():N}";
+    private const string _cacheKeyPrefix = nameof(ngrokOpenApiHttpClient) + ":";
+    private readonly string _clientId = string.Create(_cacheKeyPrefix.Length + 32, Guid.NewGuid(), static (buffer, id) =>
+    {
+        _cacheKeyPrefix.AsSpan().CopyTo(buffer);
+        id.TryFormat(buffer[_cacheKeyPrefix.Length..], out _, "N");
+    });
 
-    private const string _prodBaseUrl = "https://api.ngrok.com";
+    private static readonly Uri _prodBaseAddress = new("https://api.ngrok.com");
 
     public ngrokOpenApiHttpClient(IHttpClientCache httpClientCache, IConfiguration config)
     {
@@ -28,17 +33,18 @@ public sealed class ngrokOpenApiHttpClient : IngrokOpenApiHttpClient
 
     public ValueTask<HttpClient> Get(CancellationToken cancellationToken = default)
     {
-        return _httpClientCache.Get(_clientId, (config: _config, baseUrl: _config["ngrok:ClientBaseUrl"] ?? _prodBaseUrl), static state =>
+        return _httpClientCache.Get(_clientId, _config, static config =>
         {
-            var apiKey = state.config.GetStringStrict("ngrok:ApiKey");
-            string authHeaderName = state.config["ngrok:AuthHeaderName"] ?? "Authorization";
-            string authHeaderValueTemplate = state.config["ngrok:AuthHeaderValueTemplate"] ?? "Bearer {token}";
-            string authHeaderValue = authHeaderValueTemplate.Replace("{token}", apiKey, StringComparison.Ordinal);
-            string apiVersion = state.config["ngrok:ApiVersion"] ?? "2";
+            string? baseUrl = config["ngrok:ClientBaseUrl"];
+            var apiKey = config.GetStringStrict("ngrok:ApiKey");
+            string authHeaderName = config["ngrok:AuthHeaderName"] ?? "Authorization";
+            string? template = config["ngrok:AuthHeaderValueTemplate"];
+            string authHeaderValue = template is null ? "Bearer " + apiKey : template.Replace("{token}", apiKey, StringComparison.Ordinal);
+            string apiVersion = config["ngrok:ApiVersion"] ?? "2";
 
             return new HttpClientOptions
             {
-                BaseAddress = new Uri(state.baseUrl),
+                BaseAddress = baseUrl is null ? _prodBaseAddress : new Uri(baseUrl),
                 DefaultRequestHeaders = new Dictionary<string, string>
                 {
                     {authHeaderName, authHeaderValue},
